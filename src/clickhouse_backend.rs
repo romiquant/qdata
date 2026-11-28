@@ -33,6 +33,7 @@ pub struct ClickHouseBackend {
     client: FlightServiceClient<Channel>,
     auth_header: String,
     factor_db: String,
+    kline_db: String,
     factor_cache: FactorCache,
 }
 
@@ -60,7 +61,7 @@ fn auth_req<T>(req: T, auth_header: &str) -> Result<Request<T>> {
 }
 
 impl ClickHouseBackend {
-    pub async fn connect(url: &str, user: &str, password: &str, factor_db: String) -> Result<Self> {
+    pub async fn connect(url: &str, user: &str, password: &str, factor_db: String, kline_db: String) -> Result<Self> {
         let addr = url
             .strip_prefix("grpc+tcp://")
             .or_else(|| url.strip_prefix("http://"))
@@ -78,6 +79,7 @@ impl ClickHouseBackend {
             client: FlightServiceClient::new(channel).max_decoding_message_size(256 * 1024 * 1024),
             auth_header,
             factor_db,
+            kline_db,
             factor_cache: FactorCache::new(),
         };
         backend.cache_factors().await?;
@@ -170,11 +172,12 @@ impl KlineBackend for ClickHouseBackend {
         // 经 EXPLAIN ESTIMATE 验证与直查等价；见 ops migrations/clickhouse/000002。
         let sql = format!(
             "SELECT exchange, symbol, freq, ts, o, c, h, l, v, qv, end_ts \
-             FROM kline_view \
+             FROM {}.kline_view \
              WHERE ts >= fromUnixTimestamp64Milli({start_ms}) \
                AND ts <= fromUnixTimestamp64Milli({end_ms}) \
                AND exchange IN ({}) AND symbol IN ({}) AND freq IN ({}) \
              ORDER BY exchange, symbol, freq, ts",
+            self.kline_db,
             exchanges.join(","),
             symbols.join(","),
             freqs.join(","),
