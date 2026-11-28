@@ -64,9 +64,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             let user = env::var("CLICKHOUSE_USER").unwrap_or_else(|_| "root".to_string());
             let pass = env::var("CLICKHOUSE_PASSWORD").unwrap_or_default();
-            match clickhouse_backend::ClickHouseBackend::connect(&url, &user, &pass, factor_db.clone()).await {
+            let ch_database = env::var("CH_DATABASE").unwrap_or_else(|_| "market".to_string());
+            match clickhouse_backend::ClickHouseBackend::connect(&url, &user, &pass, factor_db.clone(), ch_database.clone()).await {
                 Ok(b) => {
-                    info!("ClickHouse connected: flight={url} factor_db={factor_db}");
+                    info!("ClickHouse connected: flight={url} factor_db={factor_db} kline_db={ch_database}");
                     Arc::new(b)
                 }
                 Err(e) => {
