@@ -28,17 +28,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("Application starting");
 
-    // DSN 仅指向 TDengine 实例（host/port/auth），不带库名。
-    // 库名由 KLINE_DB / FACTOR_DB 单独从 env 注入，避免两处重复。
-    let (dsn, kline_db, factor_db) = match (
-        env::var("TAOS_DSN").ok().filter(|s| !s.is_empty()),
-        env::var("KLINE_DB").ok().filter(|s| !s.is_empty()),
-        env::var("FACTOR_DB").ok().filter(|s| !s.is_empty()),
-    ) {
-        (Some(d), Some(k), Some(f)) => (d, k, f),
-        _ => {
-            error!("TAOS_DSN, KLINE_DB and FACTOR_DB are required (e.g. TAOS_DSN=taos://root:taosdata@localhost:6030, KLINE_DB=kline, FACTOR_DB=factor)");
+    // 按 KLINE_BACKEND 选择读后端：tdengine（默认）/ clickhouse / iceberg。
+    let backend_name = env::var("KLINE_BACKEND").unwrap_or_default();
+
+    // FACTOR_DB 所有后端都要（factor 缓存库名）。
+    let factor_db = env::var("FACTOR_DB")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            error!("FACTOR_DB is required (e.g. FACTOR_DB=market)");
             std::process::exit(1);
+        });
+
+    // TAOS_DSN / KLINE_DB 仅 TDengine 后端需要：DSN 指向 TDengine 实例（host/port/auth，不带库名），
+    // 库名由 KLINE_DB 注入。clickhouse 后端走 CLICKHOUSE_* + CH_DATABASE，不需要这两项。
+    let (dsn, kline_db) = if backend_name == "clickhouse" {
+        (String::new(), String::new())
+    } else {
+        match (
+            env::var("TAOS_DSN").ok().filter(|s| !s.is_empty()),
+            env::var("KLINE_DB").ok().filter(|s| !s.is_empty()),
+        ) {
+            (Some(d), Some(k)) => (d, k),
+            _ => {
+                error!("TAOS_DSN and KLINE_DB are required for the tdengine backend (e.g. TAOS_DSN=taos://root:taosdata@localhost:6030, KLINE_DB=kline)");
+                std::process::exit(1);
+            }
         }
     };
 
@@ -53,9 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Redis initialized: {}", redis_url);
     }
 
-    // 按 KLINE_BACKEND 选择读后端：tdengine（默认）/ clickhouse。
     // iceberg 分支（直读 parquet 文件）仍叠加在后端之上，见下方 match。
-    let backend_name = env::var("KLINE_BACKEND").unwrap_or_default();
     let db: Arc<dyn crate::backend::KlineBackend> = match backend_name.as_str() {
         "clickhouse" => {
             let url = env::var("CLICKHOUSE_FLIGHT_URL").unwrap_or_else(|_| {
@@ -106,7 +119,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(Arc::new(iceberg_store::IcebergStore::new(dir)))
         }
         _ => {
-            info!("kline backend = tdengine");
+            info!(
+                "kline backend = {}",
+                if backend_name.is_empty() { "tdengine" } else { backend_name.as_str() }
+            );
             None
         }
     };
