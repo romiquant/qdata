@@ -8,7 +8,6 @@ mod backend;
 mod clickhouse_backend;
 mod flight_error;
 mod flight_service;
-mod iceberg_store;
 mod kline_processor;
 mod redis_client;
 
@@ -25,10 +24,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
 
     info!("Application starting");
-
-    // 按 KLINE_BACKEND 选择读后端：clickhouse（默认）/ iceberg（kline 直读 parquet，
-    // factor 缓存仍走 ClickHouse）。TDengine 后端已移除。
-    let backend_name = env::var("KLINE_BACKEND").unwrap_or_else(|_| "clickhouse".to_string());
 
     // FACTOR_DB：factor 缓存库名（ClickHouse）。
     let factor_db = env::var("FACTOR_DB")
@@ -50,53 +45,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Redis initialized: {}", redis_url);
     }
 
-    // ClickHouse 热库连接（Arrow Flight :8125）。iceberg 分支只覆盖 kline 读路径，
-    // factor 缓存仍走此连接，见下方 match。
-    let db: Arc<dyn crate::backend::KlineBackend> = match backend_name.as_str() {
-        "clickhouse" | "iceberg" => {
-            let url = env::var("CLICKHOUSE_FLIGHT_URL").unwrap_or_else(|_| {
-                error!("KLINE_BACKEND={backend_name} requires CLICKHOUSE_FLIGHT_URL (grpc+tcp://host:8125)");
-                std::process::exit(1);
-            });
-            let user = env::var("CLICKHOUSE_USER").unwrap_or_else(|_| "root".to_string());
-            let pass = env::var("CLICKHOUSE_PASSWORD").unwrap_or_default();
-            let ch_database = env::var("CH_DATABASE").unwrap_or_else(|_| "market".to_string());
-            match clickhouse_backend::ClickHouseBackend::connect(&url, &user, &pass, factor_db.clone(), ch_database.clone()).await {
-                Ok(b) => {
-                    info!("ClickHouse connected: flight={url} factor_db={factor_db} kline_db={ch_database}");
-                    Arc::new(b)
-                }
-                Err(e) => {
-                    error!("Failed to connect ClickHouse ({url}): {e}");
-                    std::process::exit(1);
-                }
+    // ClickHouse 热库连接（Arrow Flight :8125）。qdata 读路径统一走 ClickHouse
+    // kline_view（冷热混合视图：热分支 kline 表，冷分支由 ClickHouse icebergLocal
+    // 读归档 Parquet）。TDengine 与 qdata 直读 Parquet 后端均已移除。
+    let url = env::var("CLICKHOUSE_FLIGHT_URL").unwrap_or_else(|_| {
+        error!("CLICKHOUSE_FLIGHT_URL is required (grpc+tcp://host:8125)");
+        std::process::exit(1);
+    });
+    let user = env::var("CLICKHOUSE_USER").unwrap_or_else(|_| "root".to_string());
+    let pass = env::var("CLICKHOUSE_PASSWORD").unwrap_or_default();
+    let ch_database = env::var("CH_DATABASE").unwrap_or_else(|_| "market".to_string());
+    let db: Arc<dyn crate::backend::KlineBackend> =
+        match clickhouse_backend::ClickHouseBackend::connect(&url, &user, &pass, factor_db.clone(), ch_database.clone()).await {
+            Ok(b) => {
+                info!("ClickHouse connected: flight={url} factor_db={factor_db} kline_db={ch_database}");
+                Arc::new(b)
             }
-        }
-        other => {
-            error!("Unknown KLINE_BACKEND={other} (expected clickhouse or iceberg; tdengine backend has been removed)");
-            std::process::exit(1);
-        }
-    };
-
-    // KLINE_BACKEND=iceberg 时 kline 查询改走 Iceberg/Parquet warehouse，
-    // factor 缓存与 ClickHouse 连接共用。
-    let iceberg = match backend_name.as_str() {
-        "iceberg" => {
-            let dir = env::var("ICEBERG_KLINE_DIR").unwrap_or_else(|_| {
-                error!("KLINE_BACKEND=iceberg requires ICEBERG_KLINE_DIR");
+            Err(e) => {
+                error!("Failed to connect ClickHouse ({url}): {e}");
                 std::process::exit(1);
-            });
-            info!("kline backend = iceberg, data_root = {}", dir);
-            Some(Arc::new(iceberg_store::IcebergStore::new(dir)))
-        }
-        _ => {
-            info!("kline backend = {}", backend_name);
-            None
-        }
-    };
+            }
+        };
+    info!("kline backend = clickhouse");
 
     // Start Flight service
-    let service = KlineFlightService::new(db, iceberg);
+    let service = KlineFlightService::new(db);
     let svc = FlightServiceServer::new(service);
     let addr = addr.parse()?;
     info!("Starting Flight server on {}", addr);
