@@ -208,8 +208,6 @@ async fn kline_data_to_record_batch(
 #[derive(Clone)]
 pub struct KlineFlightService {
     db: Arc<dyn KlineBackend>,
-    /// KLINE_BACKEND=iceberg 时启用；None 走 db（ClickHouse）原路径。
-    iceberg: Option<Arc<crate::iceberg_store::IcebergStore>>,
 }
 
 impl NamedService for KlineFlightService {
@@ -217,11 +215,8 @@ impl NamedService for KlineFlightService {
 }
 
 impl KlineFlightService {
-    pub fn new(
-        db: Arc<dyn KlineBackend>,
-        iceberg: Option<Arc<crate::iceberg_store::IcebergStore>>,
-    ) -> Self {
-        Self { db, iceberg }
+    pub fn new(db: Arc<dyn KlineBackend>) -> Self {
+        Self { db }
     }
 }
 
@@ -275,14 +270,10 @@ impl FlightService for KlineFlightService {
         // Spawn a task to query the database and send batches through the channel
         let producer_handle = tokio::spawn({
             let db = self.db.clone();
-            let iceberg = self.iceberg.clone();
             let default_request = default_request.clone();
             async move {
                 let error_tx = tx.clone();
-                let query_result = match &iceberg {
-                    Some(store) => store.query_kline(&default_request, tx).await,
-                    None => db.query_kline(&default_request, tx).await,
-                };
+                let query_result = db.query_kline(&default_request, tx).await;
                 match query_result {
                     Ok(()) => {
                         // Query completed successfully, batches were sent through the channel

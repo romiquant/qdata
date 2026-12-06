@@ -6,8 +6,8 @@
 //! - 通过 tx 逐组发送 KlineSeries；无数据时发送一个空 series 保证
 //!   Flight 流含 schema 消息
 //!
-//! 由 `KLINE_BACKEND` 环境变量选择：`clickhouse`（默认）。
-//! `iceberg` 分支独立于本 trait（直读 parquet 文件，见 iceberg_store）。
+//! 读路径统一走 ClickHouse（`kline_view` 冷热混合视图：热分支 kline 表，
+//! 冷分支由 ClickHouse `icebergLocal` 读归档 Parquet）。
 
 use crate::flight_service::DatasetTicket;
 use crate::kline_processor::{FactorRecord, KlineSeries};
