@@ -1,5 +1,5 @@
 //! Iceberg/Parquet 读后端：从 warehouse 数据目录直读 kline，产出与
-//! `TDEngine::query_kline` 完全一致的 `KlineSeries` 流（同分组、同排序、
+//! ClickHouse 后端 `query_kline` 完全一致的 `KlineSeries` 流（同分组、同排序、
 //! 同 `source != 1` 过滤、同 [start, end] 闭区间语义），下游 qfq/指标/
 //! Flight 序列化逻辑不变。由 `KLINE_BACKEND=iceberg` + `ICEBERG_KLINE_DIR`
 //! 启用，用于存储层选型基准。
@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, Semaphore};
 /// 与 SQL 行一一对应的扁平行。
 #[derive(Clone)]
 struct Row {
-    ts: i64,    // ms（与 TDengine raw ts 一致）
+    ts: i64,    // ms（与热库 raw ts 一致）
     open: f64,
     close: f64,
     high: f64,
@@ -84,7 +84,7 @@ impl IcebergStore {
         }
     }
 
-    /// 与 TDEngine::query_kline 同契约：查询 [start, end] 闭区间、
+    /// 与 ClickHouse 后端 query_kline 同契约：查询 [start, end] 闭区间、
     /// source != 1，按 (exchange, symbol, freq) 分组、组内 ts 升序，
     /// 通过 tx 逐组发送 KlineSeries。
     pub async fn query_kline(
@@ -194,7 +194,7 @@ impl IcebergStore {
 
         if !first_data_logged {
             tracing::info!("No data found for query, returning empty series");
-            // 与 TDengine 路径一致：发送空 series 保证 Flight 流含 schema 消息
+            // 与 ClickHouse 路径一致：发送空 series 保证 Flight 流含 schema 消息
             if let Some((exchange, symbol, freq)) = ticket.tags.first().and_then(|t| {
                 DatasetTicket::parse_tag(t)
                     .ok()

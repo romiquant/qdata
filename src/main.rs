@@ -6,14 +6,12 @@ use tracing::{error, info, warn};
 
 mod backend;
 mod clickhouse_backend;
-mod db;
 mod flight_error;
 mod flight_service;
 mod iceberg_store;
 mod kline_processor;
 mod redis_client;
 
-use db::TDEngine;
 use flight_service::KlineFlightService;
 use redis_client::init_redis;
 use tracing_subscriber::FmtSubscriber;
@@ -28,10 +26,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("Application starting");
 
-    // 按 KLINE_BACKEND 选择读后端：tdengine（默认）/ clickhouse / iceberg。
-    let backend_name = env::var("KLINE_BACKEND").unwrap_or_default();
+    // 按 KLINE_BACKEND 选择读后端：clickhouse（默认）/ iceberg（kline 直读 parquet，
+    // factor 缓存仍走 ClickHouse）。TDengine 后端已移除。
+    let backend_name = env::var("KLINE_BACKEND").unwrap_or_else(|_| "clickhouse".to_string());
 
-    // FACTOR_DB 所有后端都要（factor 缓存库名）。
+    // FACTOR_DB：factor 缓存库名（ClickHouse）。
     let factor_db = env::var("FACTOR_DB")
         .ok()
         .filter(|s| !s.is_empty())
@@ -39,23 +38,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             error!("FACTOR_DB is required (e.g. FACTOR_DB=market)");
             std::process::exit(1);
         });
-
-    // TAOS_DSN / KLINE_DB 仅 TDengine 后端需要：DSN 指向 TDengine 实例（host/port/auth，不带库名），
-    // 库名由 KLINE_DB 注入。clickhouse 后端走 CLICKHOUSE_* + CH_DATABASE，不需要这两项。
-    let (dsn, kline_db) = if backend_name == "clickhouse" {
-        (String::new(), String::new())
-    } else {
-        match (
-            env::var("TAOS_DSN").ok().filter(|s| !s.is_empty()),
-            env::var("KLINE_DB").ok().filter(|s| !s.is_empty()),
-        ) {
-            (Some(d), Some(k)) => (d, k),
-            _ => {
-                error!("TAOS_DSN and KLINE_DB are required for the tdengine backend (e.g. TAOS_DSN=taos://root:taosdata@localhost:6030, KLINE_DB=kline)");
-                std::process::exit(1);
-            }
-        }
-    };
 
     let addr = env::var("FLIGHT_ADDR").unwrap_or_else(|_| "0.0.0.0:50001".to_string());
     let redis_url = env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1/".to_string());
@@ -68,11 +50,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Redis initialized: {}", redis_url);
     }
 
-    // iceberg 分支（直读 parquet 文件）仍叠加在后端之上，见下方 match。
+    // ClickHouse 热库连接（Arrow Flight :8125）。iceberg 分支只覆盖 kline 读路径，
+    // factor 缓存仍走此连接，见下方 match。
     let db: Arc<dyn crate::backend::KlineBackend> = match backend_name.as_str() {
-        "clickhouse" => {
+        "clickhouse" | "iceberg" => {
             let url = env::var("CLICKHOUSE_FLIGHT_URL").unwrap_or_else(|_| {
-                error!("KLINE_BACKEND=clickhouse requires CLICKHOUSE_FLIGHT_URL (grpc+tcp://host:8125)");
+                error!("KLINE_BACKEND={backend_name} requires CLICKHOUSE_FLIGHT_URL (grpc+tcp://host:8125)");
                 std::process::exit(1);
             });
             let user = env::var("CLICKHOUSE_USER").unwrap_or_else(|_| "root".to_string());
@@ -89,26 +72,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        _ => match TDEngine::connect(&dsn, &kline_db, &factor_db).await {
-            Ok(db) => {
-                info!(
-                    "TDengine connected: kline_db={} factor_db={} dsn={}",
-                    kline_db, factor_db, dsn
-                );
-                Arc::new(db)
-            }
-            Err(e) => {
-                error!(
-                    "Failed to connect to TDengine (kline_db={} factor_db={} dsn={}): {}",
-                    kline_db, factor_db, dsn, e
-                );
-                std::process::exit(1);
-            }
-        },
+        other => {
+            error!("Unknown KLINE_BACKEND={other} (expected clickhouse or iceberg; tdengine backend has been removed)");
+            std::process::exit(1);
+        }
     };
 
     // KLINE_BACKEND=iceberg 时 kline 查询改走 Iceberg/Parquet warehouse，
-    // factor 缓存与所选后端共用（clickhouse 分支不会进入此 match）。
+    // factor 缓存与 ClickHouse 连接共用。
     let iceberg = match backend_name.as_str() {
         "iceberg" => {
             let dir = env::var("ICEBERG_KLINE_DIR").unwrap_or_else(|_| {
@@ -119,10 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(Arc::new(iceberg_store::IcebergStore::new(dir)))
         }
         _ => {
-            info!(
-                "kline backend = {}",
-                if backend_name.is_empty() { "tdengine" } else { backend_name.as_str() }
-            );
+            info!("kline backend = {}", backend_name);
             None
         }
     };
