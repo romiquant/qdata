@@ -1,12 +1,12 @@
-//! K 线存储后端抽象：TDengine / QuestDB / ClickHouse 三种实现共用同一契约。
+//! K 线存储后端抽象：ClickHouse 实现（TDengine 后端已移除）。
 //!
-//! 契约（与 TDEngine::query_kline 语义逐字一致）：
+//! 契约（沿用原 TDEngine::query_kline 语义，现由 ClickHouse 实现）：
 //! - [start, end] 闭区间、`source != 1` 过滤
 //! - 结果按 (exchange, symbol, freq) 字典序分组、组内 ts 升序
 //! - 通过 tx 逐组发送 KlineSeries；无数据时发送一个空 series 保证
 //!   Flight 流含 schema 消息
 //!
-//! 由 `KLINE_BACKEND` 环境变量选择：`tdengine`（默认）/ `clickhouse`。
+//! 由 `KLINE_BACKEND` 环境变量选择：`clickhouse`（默认）。
 //! `iceberg` 分支独立于本 trait（直读 parquet 文件，见 iceberg_store）。
 
 use crate::flight_service::DatasetTicket;
@@ -35,7 +35,7 @@ pub trait KlineBackend: Send + Sync {
     async fn query_kline(&self, ticket: &DatasetTicket, tx: mpsc::Sender<Result<KlineSeries>>)
     -> Result<()>;
 
-    /// do_put 演示路径用的原始 SQL 执行（仅 TDengine 实现有效）。
+    /// do_put 演示路径用的原始 SQL 执行（当前无后端实现，默认返回不支持）。
     async fn execute_sql_file(&self, path: &str) -> Result<()> {
         let _ = path;
         Err(anyhow!("execute_sql_file not supported by this backend"))

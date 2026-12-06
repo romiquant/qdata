@@ -14,7 +14,7 @@ use futures::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use taos::tokio::sync::mpsc;
+use tokio::sync::mpsc;
 use tonic::server::NamedService;
 use tonic::{Request, Response, Status, Streaming};
 
@@ -208,7 +208,7 @@ async fn kline_data_to_record_batch(
 #[derive(Clone)]
 pub struct KlineFlightService {
     db: Arc<dyn KlineBackend>,
-    /// KLINE_BACKEND=iceberg 时启用；None 走 db（TDengine/QuestDB/CH）原路径。
+    /// KLINE_BACKEND=iceberg 时启用；None 走 db（ClickHouse）原路径。
     iceberg: Option<Arc<crate::iceberg_store::IcebergStore>>,
 }
 
